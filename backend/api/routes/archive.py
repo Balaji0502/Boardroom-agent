@@ -21,12 +21,26 @@ class TranscriptRequest(BaseModel):
     transcript: List[TranscriptSegment]
 
 
+class AskRequest(BaseModel):
+    question: str
+
+
 @router.post("/store")
 def store_transcript(data: TranscriptRequest):
-
     archivist.store_transcript(
         meeting_id=data.bot_id,
         transcript=[segment.dict() for segment in data.transcript]
     )
-
     return {"status": "saved"}
+
+
+@router.post("/ask")
+def ask_meeting(data: AskRequest):
+    meetings = archivist.get_meeting_history()
+
+    if not meetings:
+        return {"answer": "No meetings found yet. Please join a meeting first."}
+
+    meeting_id = meetings[-1]
+    result = archivist.ask_meeting(meeting_id, data.question)
+    return result

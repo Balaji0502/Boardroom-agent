@@ -1,3 +1,5 @@
+import os
+from dotenv import load_dotenv 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from api.routes import meetings, health, auth, recall
@@ -5,10 +7,18 @@ from api.ws import transcript
 from api.routes import recall_audio
 from api.routes import archive
 
+import torchaudio
+# This prevents the error by creating a 'fake' attribute if it's missing
+if not hasattr(torchaudio, 'set_audio_backend'):
+    torchaudio.set_audio_backend = lambda x: None
+
+load_dotenv()
+
 app = FastAPI(
     title="BoardRoom Agent API",
     version="1.0.0"
 )
+
 
 app.add_middleware(
     CORSMiddleware,
