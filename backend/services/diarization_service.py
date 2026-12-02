@@ -1,5 +1,7 @@
 import torch
+import torchaudio
 from pyannote.audio import Pipeline
+from huggingface_hub import login
 import requests
 import tempfile
 import os
@@ -7,7 +9,24 @@ import ffmpeg
 from utils.config import settings
 
 
-def diarize_audio(audio_url: str) -> dict:
+# Authenticate with HuggingFace (works across all pyannote versions)
+login(token=settings.HUGGINGFACE_TOKEN)
+
+# Load pipeline ONCE at module level (avoid reloading on every request)
+print("🎧 Loading Pyannote pipeline...")
+_pipeline = Pipeline.from_pretrained(
+    "pyannote/speaker-diarization-3.1"
+    # No token argument needed — login() above handles auth
+)
+
+if torch.cuda.is_available():
+    _pipeline.to(torch.device("cuda"))
+    print("⚡ Using GPU for diarization")
+else:
+    print("🖥️ Using CPU for diarization")
+
+
+def diarize_audio(audio_url: str, min_speakers: int = None, max_speakers: int = None) -> dict:
     """
     Run speaker diarization using Pyannote.
 
@@ -20,63 +39,44 @@ def diarize_audio(audio_url: str) -> dict:
     try:
         print("🎤 Downloading audio for diarization...")
 
-        audio_response = requests.get(audio_url)
+        audio_response = requests.get(audio_url, timeout=60)
         if not audio_response.ok:
-            raise RuntimeError("Failed to download audio")
+            raise RuntimeError(f"Failed to download audio: HTTP {audio_response.status_code}")
 
         temp_dir = tempfile.gettempdir()
 
-        # ---------------------------------------------------
-        # Save original file (MP4 from Recall)
-        # ---------------------------------------------------
         input_path = os.path.join(temp_dir, "input_meeting_audio.mp4")
         with open(input_path, "wb") as f:
             f.write(audio_response.content)
 
-        # ---------------------------------------------------
-        # Convert MP4 → WAV (16kHz mono)  ⭐ IMPORTANT
-        # ---------------------------------------------------
         wav_path = os.path.join(temp_dir, "converted_meeting_audio.wav")
 
         print("🔄 Converting audio to 16kHz mono WAV...")
         (
             ffmpeg
             .input(input_path)
-            .output(
-                wav_path,
-                ac=1,        # mono
-                ar=16000     # 16kHz
-            )
+            .output(wav_path, ac=1, ar=16000)
             .overwrite_output()
             .run(quiet=True)
         )
 
-        # ---------------------------------------------------
-        # Load Pyannote pipeline
-        # ---------------------------------------------------
-        print("🎧 Loading Pyannote pipeline...")
+        print("🔄 Loading waveform...")
+        waveform, sample_rate = torchaudio.load(wav_path)
+        audio_input = {"waveform": waveform, "sample_rate": sample_rate}
 
-        pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1",
-            use_auth_token=settings.HUGGINGFACE_TOKEN
-        )
-
-        # Optional GPU acceleration (if available)
-        if torch.cuda.is_available():
-            pipeline.to(torch.device("cuda"))
-            print("⚡ Using GPU for diarization")
+        # Pass speaker count hints if provided
+        kwargs = {}
+        if min_speakers is not None:
+            kwargs["min_speakers"] = min_speakers
+        if max_speakers is not None:
+            kwargs["max_speakers"] = max_speakers
 
         print("🔄 Running diarization...")
-        diarization = pipeline(wav_path)
+        diarization = _pipeline(audio_input, **kwargs)
 
-        # ---------------------------------------------------
-        # Convert output format
-        # ---------------------------------------------------
         speaker_segments = {}
 
         for turn, _, speaker in diarization.itertracks(yield_label=True):
-
-            # speaker format: "SPEAKER_00"
             speaker_id = int(speaker.split("_")[-1])
 
             if speaker_id not in speaker_segments:
@@ -87,21 +87,20 @@ def diarize_audio(audio_url: str) -> dict:
             )
 
         print(f"✅ Found {len(speaker_segments)} speakers")
-
-        # ---------------------------------------------------
-        # Cleanup temp files
-        # ---------------------------------------------------
-        if os.path.exists(input_path):
-            os.remove(input_path)
-
-        if os.path.exists(wav_path):
-            os.remove(wav_path)
-
         return speaker_segments
 
     except Exception as e:
         print(f"⚠️ Diarization error: {e}")
         return {}
+
+    finally:
+        # Always clean up temp files even if an error occurs
+        for path in [input_path, wav_path]:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except Exception:
+                pass
 
 
 def match_utterance_to_speaker(
@@ -118,10 +117,8 @@ def match_utterance_to_speaker(
 
     for speaker_id, segments in speaker_segments.items():
         for seg_start, seg_end in segments:
-
             overlap_start = max(utterance_start, seg_start)
             overlap_end = min(utterance_end, seg_end)
-
             overlap = max(0.0, overlap_end - overlap_start)
 
             if overlap > best_overlap:

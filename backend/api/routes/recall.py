@@ -3,6 +3,7 @@ import requests
 from utils.config import settings
 from services.assembly_service import transcribe_meeting_with_assembly
 from services.diarization_service import diarize_audio
+
 router = APIRouter(prefix="/api/recall", tags=["Recall"])
 
 RECALL_API_KEY = settings.RECALL_API_KEY
@@ -98,7 +99,8 @@ async def get_bot_status(bot_id: str):
 # ============ EXTRACT PARTICIPANTS ============
 async def extract_participants_from_recall(recording: dict) -> dict:
     """
-    Extract participant names
+    Extract participant names from Recall recording.
+    Falls back to Speaker 1, Speaker 2, etc. if not available.
     """
     participants_map = {}
 
@@ -118,18 +120,26 @@ async def extract_participants_from_recall(recording: dict) -> dict:
                     participants_list = resp.json()
                     print(f"✅ Raw participants: {participants_list}")
 
-                    for idx, participant in enumerate(participants_list):
+                    # ✅ FIX: Deduplicate participants by name
+                    seen_names = set()
+                    idx = 0
+                    for participant in participants_list:
                         name = (
                             participant.get("name")
                             or participant.get("email", "").split("@")[0]
-                            or f"Speaker {idx+1}"
-                        )
-                        participants_map[idx] = name
-                        print(f"Participant {idx}: {name}")
+                            or f"Speaker {idx + 1}"
+                        ).strip()
+
+                        if name and name not in seen_names:
+                            participants_map[idx] = name
+                            seen_names.add(name)
+                            print(f"  Participant {idx}: {name}")
+                            idx += 1
 
     except Exception as e:
         print(f"⚠️ Error extracting participants: {e}")
 
+    print(f"✅ Final participants map: {participants_map}")
     return participants_map
 
 
@@ -137,7 +147,7 @@ async def extract_participants_from_recall(recording: dict) -> dict:
 @router.get("/transcript/{bot_id}")
 async def get_transcript(bot_id: str):
     """
-    Get transcript using AssemblyAI
+    Get transcript using AssemblyAI + Pyannote diarization
     """
     try:
         print(f"📥 Getting transcript for bot: {bot_id}")
@@ -159,7 +169,7 @@ async def get_transcript(bot_id: str):
         recording = recordings[0]
 
         # ---------------------------------------------------
-        # FIXED AUDIO SOURCE SELECTION (IMPORTANT)
+        # AUDIO SOURCE SELECTION
         # ---------------------------------------------------
         media_shortcuts = recording.get("media_shortcuts", {}) or {}
 
@@ -189,13 +199,48 @@ async def get_transcript(bot_id: str):
             )
 
         print(f"✅ Audio URL: {audio_url}")
-        speaker_segments = diarize_audio(audio_url)
-        # Extract participants
+
+        # ---------------------------------------------------
+        # ✅ FIX: Extract participants FIRST so we know
+        #         how many speakers to expect for diarization
+        # ---------------------------------------------------
         participants_map = await extract_participants_from_recall(recording)
         print(f"✅ Participant mapping: {participants_map}")
 
-        # Transcribe using Assembly
-        assembly_result = transcribe_meeting_with_assembly(audio_url, participants_map, speaker_segments)
+        # ---------------------------------------------------
+        # ✅ FIX: Pass correct speaker count to diarization
+        #         Use at least 2 speakers minimum
+        # ---------------------------------------------------
+        num_participants = max(len(participants_map), 2)
+        print(f"🎤 Expecting {num_participants} speakers for diarization...")
+
+        speaker_segments = diarize_audio(
+            audio_url,
+            min_speakers=num_participants,
+            max_speakers=max(num_participants, 10)
+        )
+
+        print(f"✅ Diarization complete: {len(speaker_segments)} speakers found")
+
+        # ---------------------------------------------------
+        # ✅ FIX: If diarization found more speakers than
+        #         participants, add fallback names
+        # ---------------------------------------------------
+        for speaker_id in speaker_segments.keys():
+            if speaker_id not in participants_map:
+                participants_map[speaker_id] = f"Speaker {speaker_id + 1}"
+                print(f"  Added fallback: Speaker {speaker_id + 1}")
+
+        print(f"✅ Final participant map: {participants_map}")
+
+        # ---------------------------------------------------
+        # Transcribe using AssemblyAI
+        # ---------------------------------------------------
+        assembly_result = transcribe_meeting_with_assembly(
+            audio_url,
+            participants_map,
+            speaker_segments
+        )
 
         return {
             "success": True,
@@ -207,6 +252,8 @@ async def get_transcript(bot_id: str):
 
     except Exception as e:
         print(f"❌ Transcription error: {str(e)}")
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
 

@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import dynamic from "next/dynamic";
 import { Zap, LinkIcon, Loader, Send, Mic, Brain, ChevronRight, Clock, Users, Sparkles } from "lucide-react";
 import Link from "next/link";
 
@@ -98,7 +97,8 @@ export default function DashboardPage() {
       const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/archive/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: askQuery }),
+        // ✅ FIXED: Now sends bot_id so AI answers about the correct meeting
+        body: JSON.stringify({ question: askQuery, bot_id: botId }),
       });
       const data = await res.json();
       const aiMsg: ChatMessage = {
@@ -216,7 +216,7 @@ export default function DashboardPage() {
           font-size: 14px;
           font-weight: 500;
           transition: all 0.2s;
-          display: flex; align-items: center; gap-6px;
+          display: flex; align-items: center; gap: 6px;
         }
         .action-btn:hover { background: rgba(34,211,238,0.15); transform: translateY(-1px); }
 
@@ -311,7 +311,6 @@ export default function DashboardPage() {
           {/* LEFT PANEL */}
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
 
-            {/* Hero text */}
             <div>
               <h1 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 28, fontWeight: 700, lineHeight: 1.2, letterSpacing: "-0.5px" }}>
                 From Conversations to{" "}
@@ -322,7 +321,7 @@ export default function DashboardPage() {
               <p style={{ marginTop: 8, fontSize: 13, color: "#64748b", lineHeight: 1.6 }}>Join a meeting and let AI capture every insight.</p>
             </div>
 
-            {/* Meeting Input Card */}
+            {/* Meeting Input */}
             <div style={{ background: "rgba(15,23,42,0.6)", border: "1px solid rgba(51,65,85,0.5)", borderRadius: 16, padding: 20 }} className="glow-cyan">
               <label style={{ fontSize: 12, fontWeight: 600, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em", display: "block", marginBottom: 12 }}>
                 Meeting Link
@@ -341,26 +340,25 @@ export default function DashboardPage() {
                   {loading ? <Loader size={16} style={{ animation: "spin 1s linear infinite" }} /> : <><LinkIcon size={14} /> Join</>}
                 </button>
               </div>
-
               {error && <p style={{ marginTop: 10, fontSize: 12, color: "#f87171", padding: "8px 12px", background: "rgba(239,68,68,0.1)", borderRadius: 8, border: "1px solid rgba(239,68,68,0.2)" }}>{error}</p>}
             </div>
 
             {/* Action Buttons */}
             {botId && status === "live" && (
               <button className="action-btn" onClick={handleFetchTranscript} disabled={fetchingTranscript} style={{ width: "100%", justifyContent: "center" }}>
-                <Mic size={14} style={{ marginRight: 6 }} />
+                <Mic size={14} />
                 {fetchingTranscript ? "Fetching transcript..." : "Fetch Transcript"}
               </button>
             )}
 
             {status === "completed" && (
               <button className="action-btn" onClick={handleGenerateSummary} style={{ width: "100%", justifyContent: "center" }}>
-                <Sparkles size={14} style={{ marginRight: 6 }} />
+                <Sparkles size={14} />
                 Generate AI Summary
               </button>
             )}
 
-            {/* Stats row */}
+            {/* Stats */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <div style={{ background: "rgba(15,23,42,0.6)", border: "1px solid rgba(51,65,85,0.4)", borderRadius: 12, padding: 14 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
@@ -380,7 +378,7 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* Compare button */}
+            {/* Compare */}
             <button
               onClick={handleCompareMeetings}
               style={{ background: "rgba(99,102,241,0.1)", border: "1px solid rgba(99,102,241,0.25)", color: "#818cf8", borderRadius: 10, padding: "10px 16px", cursor: "pointer", fontSize: 13, fontWeight: 500, display: "flex", alignItems: "center", gap: 6, transition: "all 0.2s" }}
@@ -397,7 +395,7 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* RIGHT PANEL — Tabs */}
+          {/* RIGHT PANEL */}
           <div style={{ background: "rgba(10,15,25,0.7)", border: "1px solid rgba(51,65,85,0.5)", borderRadius: 20, display: "flex", flexDirection: "column", overflow: "hidden" }} className="glow-purple">
 
             {/* Tabs */}
@@ -419,11 +417,9 @@ export default function DashboardPage() {
               ))}
             </div>
 
-            {/* TAB: CHAT */}
+            {/* CHAT TAB */}
             {activeTab === "chat" && (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-
-                {/* Messages */}
                 <div className="scrollbar-thin" style={{ flex: 1, overflowY: "auto", padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}>
 
                   {chatMessages.length === 0 && (
@@ -471,7 +467,6 @@ export default function DashboardPage() {
                       </div>
                     </div>
                   )}
-
                   <div ref={chatEndRef} />
                 </div>
 
@@ -502,7 +497,7 @@ export default function DashboardPage() {
               </div>
             )}
 
-            {/* TAB: TRANSCRIPT */}
+            {/* TRANSCRIPT TAB */}
             {activeTab === "transcript" && (
               <div className="scrollbar-thin" style={{ flex: 1, overflowY: "auto", padding: 20 }}>
                 {transcript.length === 0 ? (
@@ -526,7 +521,7 @@ export default function DashboardPage() {
               </div>
             )}
 
-            {/* TAB: SUMMARY */}
+            {/* SUMMARY TAB */}
             {activeTab === "summary" && (
               <div className="scrollbar-thin" style={{ flex: 1, overflowY: "auto", padding: 24 }}>
                 {!summary ? (

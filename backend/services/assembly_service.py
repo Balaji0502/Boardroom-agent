@@ -3,7 +3,6 @@ import requests
 from typing import Dict, Any
 from utils.config import settings
 from difflib import SequenceMatcher
-from services.diarization_service import match_utterance_to_speaker
 
 ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com/v2"
 
@@ -22,29 +21,28 @@ def is_similar(a, b, threshold=0.85):
 def transcribe_meeting_with_assembly(
     audio_url: str,
     participants_map: dict,
-    speaker_segments: dict
+    speaker_segments: dict = None   # kept for backward compatibility, no longer used
 ) -> Dict[str, Any]:
 
     if not settings.ASSEMBLYAI_API_KEY:
         raise RuntimeError("ASSEMBLYAI_API_KEY is not configured")
 
-    print("🎤 Starting AssemblyAI transcription...")
+    print("🎤 Starting AssemblyAI transcription with built-in speaker diarization...")
     print(f"📊 Participants map: {participants_map}")
 
     # ---------------------------------------------------
     # 1️⃣ Create transcript job
+    # ✅ speaker_labels: True → AssemblyAI detects speakers
+    #    speakers_expected → helps AssemblyAI know how many
     # ---------------------------------------------------
+    num_speakers = len(participants_map) if participants_map else 2
+
     create_res = requests.post(
         f"{ASSEMBLYAI_BASE_URL}/transcript",
         json={
             "audio_url": audio_url,
-
-            # Recommended model for multilingual meetings
-            "speech_models": ["universal-2"],
-
-            # Speaker mapping handled using Pyannote
-            "speaker_labels": False,
-
+            "speaker_labels": True,              # ✅ Built-in diarization
+            "speakers_expected": num_speakers,   # ✅ Tell AssemblyAI how many speakers
             "punctuate": True,
             "format_text": True,
         },
@@ -92,109 +90,87 @@ def transcribe_meeting_with_assembly(
         time.sleep(3)
 
     # ---------------------------------------------------
-    # 3️⃣ Use WORD timestamps (IMPORTANT)
+    # 3️⃣ Use utterances (AssemblyAI speaker-labeled segments)
     # ---------------------------------------------------
-    words = data.get("words", [])
+    utterances = data.get("utterances", [])
 
-    if not words:
-        print("⚠️ No word timestamps returned")
+    if not utterances:
+        print("⚠️ No utterances returned, falling back to words...")
+        # Fallback: use words if utterances are empty
+        words = data.get("words", [])
+        if not words:
+            return {
+                "language": data.get("language_code"),
+                "segments_count": 0,
+                "transcript": []
+            }
+        # Build simple transcript from words without speaker labels
         return {
             "language": data.get("language_code"),
-            "segments_count": 0,
-            "transcript": []
+            "segments_count": 1,
+            "transcript": [{"speaker": "Speaker 1", "text": data.get("text", "")}]
         }
 
-    print(f"📝 Using words: {len(words)}")
+    print(f"📝 Got {len(utterances)} utterances with speaker labels")
 
     # ---------------------------------------------------
-    # 4️⃣ Merge using diarization timestamps
+    # 4️⃣ Map AssemblyAI speaker labels → participant names
+    #
+    # AssemblyAI returns speakers as "A", "B", "C"...
+    # We map: A → participants_map[0], B → participants_map[1]
     # ---------------------------------------------------
-    speaker_blocks = []
-    current_block = []
-    current_speaker = None
+
+    # Build speaker label → name mapping
+    # AssemblyAI uses "A", "B", "C"... we map to index 0, 1, 2...
+    speaker_label_to_name = {}
+    speaker_labels_seen = []
+
+    for utt in utterances:
+        label = utt.get("speaker")  # "A", "B", "C"...
+        if label and label not in speaker_labels_seen:
+            speaker_labels_seen.append(label)
+
+    print(f"🎤 AssemblyAI detected speakers: {speaker_labels_seen}")
+
+    for idx, label in enumerate(sorted(speaker_labels_seen)):
+        name = participants_map.get(idx, f"Speaker {idx + 1}")
+        speaker_label_to_name[label] = name
+        print(f"  {label} → {name}")
+
+    # ---------------------------------------------------
+    # 5️⃣ Build final transcript from utterances
+    # ---------------------------------------------------
+    final_transcript = []
     last_text = ""
 
-    BLOCK_TIME_WINDOW = 8   # seconds
-    block_start_time = None
-
-    for word in words:
-
-        start = word["start"] / 1000
-        end = word["end"] / 1000
-        text = (word.get("text") or "").strip()
+    for utt in utterances:
+        label = utt.get("speaker", "A")
+        text = (utt.get("text") or "").strip()
 
         if not text:
             continue
 
-        # -----------------------------------------------
         # Remove repetition loops
-        # -----------------------------------------------
         if is_similar(text, last_text):
             continue
 
         last_text = text
 
-        # -----------------------------------------------
-        # Match speaker using diarization timestamps
-        # -----------------------------------------------
-        speaker_id = match_utterance_to_speaker(
-            start,
-            end,
-            speaker_segments
-        )
-
-        if current_speaker is None:
-            current_speaker = speaker_id
-            block_start_time = start
-
-        # -----------------------------------------------
-        # Split block when:
-        # speaker changes OR time window exceeded
-        # -----------------------------------------------
-        if (
-            speaker_id != current_speaker
-            or (start - block_start_time) > BLOCK_TIME_WINDOW
-        ):
-            if current_block:
-                speaker_blocks.append({
-                    "speaker": current_speaker,
-                    "text": " ".join(current_block)
-                })
-
-            current_block = []
-            current_speaker = speaker_id
-            block_start_time = start
-
-        current_block.append(text)
-
-    if current_block:
-        speaker_blocks.append({
-            "speaker": current_speaker,
-            "text": " ".join(current_block)
-        })
-
-    # ---------------------------------------------------
-    # 5️⃣ Map speaker IDs → participant names
-    # ---------------------------------------------------
-    final_transcript = []
-
-    for block in speaker_blocks:
-        speaker_id = block["speaker"]
-
-        speaker_name = participants_map.get(
-            speaker_id,
-            f"Speaker {speaker_id+1}"
-        )
+        speaker_name = speaker_label_to_name.get(label, f"Speaker {label}")
 
         final_transcript.append({
             "speaker": speaker_name,
-            "text": block["text"]
+            "text": text
         })
 
     language = data.get("language_code")
 
     print(f"🌍 Detected language: {language}")
     print(f"✅ Built {len(final_transcript)} transcript blocks")
+
+    # Print speaker summary
+    speakers_in_transcript = set(b["speaker"] for b in final_transcript)
+    print(f"👥 Speakers in transcript: {speakers_in_transcript}")
 
     return {
         "language": language,

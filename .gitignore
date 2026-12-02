@@ -20,11 +20,6 @@ wheels/
 .installed.cfg
 *.egg
 
-# Virtual Environment (NEVER COMMIT THIS!)
-venv/
-env/
-ENV/
-.venv/
 
 # Environment Variables (YOUR API KEYS - NEVER COMMIT!)
 .env
@@ -82,3 +77,11 @@ coverage/
 .coverage
 htmlcov/
 .tox/
+
+# Virtual Environment (NEVER COMMIT THIS!)
+venv/
+env/
+ENV/
+.venv/
+venv_audio/
+venv_llm/
